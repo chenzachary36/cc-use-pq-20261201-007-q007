@@ -41,3 +41,62 @@ python3 -m campusguard gateway --db local/north.sqlite enroll north-edge --key l
 ## 存档与状态核对
 
 `control backup --output <存档路径>` 生成一致性副本，`control --db <存档路径> inspect-archive` 验证引用、策略摘要和收录边界，已有文件不会被覆盖。控制端可用 `checkup-request` 请求网关给出独立的短时状态证明，网关用 `checkup-reply` 回传，控制端通过 `checkup-verify` 比较网关实际已见代际、本地已确认上传和收录流水。状态证明只提供诊断，不补造正常策略签收或通讯证据。存档用于调查和比对。
+
+## 控制权交接恢复（换盘/接管）
+
+控制端磁盘更换、只剩较早存档时，按“存档 + 新发现场核对 + 仍可信交接材料”三方互证办理接管。恢复不把网关拉回存档旧策略：网关仍在运行且未过期的确认策略继续保护网络，恢复后的第一个新发布只能以核对过的实际代际为父代。
+
+```sh
+# 1. 核验保住的较早存档（只读），取得每网关存档代际链与收录边界
+python3 -m campusguard control --db archive.sqlite recovery-archive --archive archive.sqlite
+
+# 2. 把存档复制为恢复工作库并初始化（只补交接表，不改动存档文件）
+cp archive.sqlite recovered-control.sqlite
+python3 -m campusguard control --db recovered-control.sqlite init
+
+# 3. 用恢复库新发核对挑战，网关签出短时状态证明，恢复库核验
+python3 -m campusguard control --db recovered-control.sqlite checkup-request north-edge \
+  --key keys/north-edge.secret --purpose archive --lifetime 600 > checkup-req-north.json
+python3 -m campusguard gateway --db north.sqlite checkup-reply \
+  --input checkup-req-north.json --key keys/north-edge.secret > checkup-reply-north.json
+python3 -m campusguard control --db recovered-control.sqlite checkup-verify \
+  --input checkup-reply-north.json --key keys/north-edge.secret
+
+# 4. 扫描手头交接目录：逐个 HMAC 验签、核对文件名跨度与序号连续性；
+#    伪造/改号材料标记为无效，绝不进入收录
+python3 -m campusguard control --db recovered-control.sqlite recovery-scan \
+  --material-dir handoff --keys keys --output scan.json
+
+# 5. 生成交接决定（写 decision.json，并在恢复库登记缺口/异常/锚点）
+python3 -m campusguard control --db recovered-control.sqlite recovery-decide \
+  --archive archive.sqlite --scan scan.json --output decision.json \
+  --operator 控制权交接恢复组 --evidence-dir evidence/
+
+# 6. 激活接管：写入交接围栏代际(epoch=2)、签发每网关证书、把收录游标
+#    接续到核对证明的边界；缺失区间只登记 recovery_gap/finding，不造 receipt
+python3 -m campusguard control --db recovered-control.sqlite recovery-activate \
+  --decision decision.json --output decision-activated.json \
+  --cert-dir certs --keys keys --reviewer 交接值班员 --rationale "..."
+
+# 7. 每台网关登记围栏证书；此后旧控制谱系的任何策略都会被 takeover_fence 拒绝
+python3 -m campusguard gateway --db north.sqlite takeover \
+  --input certs/takeover.north-edge.json --key keys/north-edge.secret
+```
+
+顺序要点：**合法补交与存档待确认项的真实拒绝/应用结清，必须在 `recovery-decide` 与 `recovery-activate` 之前完成**（补交走 `exchange take-reports`/`take-confirmation`；存档中现场从未接受的旧待确认计划用网关 `take-plan --refuse` 产生真实拒绝回执后补交），这样决定中的 `real_head`、缺失区间与边界接续才反映补交后的真实账本；围栏证书交付后，网关只接受携带当前 `fence` 的新发布。`tests/recovery_acceptance.py` 是这一顺序的可执行完整范例。
+
+判定口径（`recovery-decide` 输出并固化在决定文档中）：
+
+- **策略与父代际可恢复**：现场核对的 `(generation, digest)` 与存档 `deployment` 摘要一致（存档中为 `pending` 但网关已签出运行证明的，属“存档已知、现场已接受”），或与交接目录中验签通过的 `plan` 原件一致；`parent` 链逐代回到 0 并在决定中列出。
+- **收录边界**：存档边界是存档库 `gateway.stream_head`；合法补交只走既有 `exchange take-reports` / `control upload` 连续收录通道，相同签名重送得到相同凭证。恢复库真实 receipt 前缀之后、现场核对头之前的序号区间列为缺失：网关 `acknowledged` 边界证明曾收到收录证明并清理本地报文、但报文与凭证均无法找回的，记为 `confirmed_lost` 开放异常（`evidence_interval_missing`，高优先级），**不得统计成没有异常**；人工填入或验签失败的序号/签收一律拒绝。
+- **无法核实的策略站**：现场代际在存档与可信材料中均无匹配时，该站 `next_acceptance=blocked`，写 `recovery_anchor` 并置 `reconcile=1`、登记 `unverified_policy_config` 异常；网关导出的已安装策略（`gateway export-state`）与残留签名转包原样保全到证据目录。随后用 `recovery-narrow` 从锚点代际 `+1`、以空许可（默认全拒）或最小许可创建安全收窄发布，走正常签名下发-应用-收录闭环。
+- **单一有效发布历史**：激活后恢复库持有 epoch=2 的 `takeover` 围栏，新发布清单自动携带 `fence{epoch,cert}`；网关 `apply` 校验围栏，旧控制端（含换盘后恢复上线的旧库）即使重新排程/导出，其无围栏或低代际策略在网关侧被 `takeover_fence` 拒绝。可用 `recovery-lineage --decision decision-activated.json` 判定任意控制库是 `successor_control_lineage` 还是 `pre_takeover_lineage`；旧库可作为只读证据用 `recovery-clear-check` 匹配待核对锚点并结清，但它的发布历史不合并进接管库。
+- **恢复后首个新发布**：只能从决定中核对过的实际代际起步（北父=现场 gen2、南父=现场 gen1 这类），经 `draft/review/approve/schedule` 与既有下发、采样、收录、确认流程完成；每台设备的 `next_acceptance`（`eligible`/`blocked`）与决定、补交材料去向、缺失时段、异常 finding 一一关联。
+
+端到端演练（在 `local/recovery-drill/` 重建完整事故并执行上述全部步骤，57 项断言）：
+
+```sh
+PYTHONPATH=. python3 -B tests/recovery_acceptance.py
+```
+
+演练同时把激活后的交接决定写到 `recovery/handover-decision.json`、核验报告写到 `recovery/drill-report.json`；回归测试见 `tests/test_recovery.py`（覆盖对账、缺失区间、伪造拒绝、围栏冲突、锚点收窄与接管后首发闭环）。

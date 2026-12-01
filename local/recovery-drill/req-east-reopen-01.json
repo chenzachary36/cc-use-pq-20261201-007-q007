@@ -1,0 +1,1 @@
+{"from":1796160862,"grants":[{"endpoint":"render-service","from":1796164462,"segment":"east-lab","until":1796338062}],"note":"控制权交接恢复演练","release":"east-reopen-01","targets":["east-edge"],"until":1796340862}

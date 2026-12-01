@@ -1,0 +1,1 @@
+[{"actual":"allow","flow":{"address":"198.51.100.16","host":"compute.training.example","pin":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","port":443,"source":"192.0.2.12","tls_verified":true,"transport":"tls"}}]

@@ -1,0 +1,1 @@
+{"gateway":"south-edge","packets":[{"format":1,"payload":{"at":1796168065,"digest":"ecd4dfa28ad79c42c292a386b6496d3c458c86bd7b149c90ff3187a4c8239708","gateway":"south-edge","generation":2,"kind":"ack","parent":1,"reason":"operator_refusal","result":"rejected","sequence":3},"tag":"935117f5f4cf362670ec0ea96081427abeb6ce2351ca8d58e0d8a43db9539322"}]}

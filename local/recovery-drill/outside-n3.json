@@ -1,0 +1,1 @@
+[{"actual":"deny","flow":{"address":"198.51.100.17","host":"files.training.example","pin":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","port":443,"source":"192.0.2.12","tls_verified":true,"transport":"tls"}}]

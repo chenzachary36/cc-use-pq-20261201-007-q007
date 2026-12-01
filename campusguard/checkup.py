@@ -110,6 +110,7 @@ def verify(tx: Tx, envelope, key: bytes) -> dict:
         raise c.Rejected("checkup_expired", "状态证明未在本次核对时段内收录")
     answer = {
         "gateway": gateway["code"], "mode": found["mode"], "checked_at": report["checked_at"],
+        "reported_digest": report["digest"],
         **assessment(tx, gateway, report), "replayed": False,
     }
     tx.run(

@@ -36,3 +36,14 @@ CREATE TABLE IF NOT EXISTS outbox (
     envelope TEXT NOT NULL,
     fingerprint TEXT NOT NULL UNIQUE
 ) STRICT;
+
+-- 本网关已接受的控制权交接围栏；存在记录后，旧谱系策略一律不得应用。
+CREATE TABLE IF NOT EXISTS takeover (
+    gateway TEXT PRIMARY KEY,
+    epoch INTEGER NOT NULL CHECK(epoch>=2),
+    certificate TEXT NOT NULL,
+    fingerprint TEXT NOT NULL UNIQUE,
+    decision_id TEXT NOT NULL,
+    decision_digest TEXT NOT NULL,
+    accepted_at INTEGER NOT NULL
+) STRICT;

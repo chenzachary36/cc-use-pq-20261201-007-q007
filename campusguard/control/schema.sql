@@ -133,3 +133,71 @@ CREATE TABLE IF NOT EXISTS checkup (
     assessment TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS open_checkup ON checkup(gateway,until) WHERE replied_at IS NULL;
+
+-- 控制权交接：每台已接管网关记录当前唯一有效控制谱系的围栏代际与证书指纹。
+CREATE TABLE IF NOT EXISTS takeover (
+    gateway TEXT PRIMARY KEY REFERENCES gateway(code),
+    epoch INTEGER NOT NULL CHECK(epoch>=2),
+    certificate TEXT NOT NULL,
+    fingerprint TEXT NOT NULL UNIQUE,
+    decision_id TEXT NOT NULL,
+    decision_digest TEXT NOT NULL,
+    issued_at INTEGER NOT NULL,
+    activated_at INTEGER NOT NULL
+) STRICT;
+
+-- 交接决定的固化记录（含完整决定文档的规范 JSON）。
+CREATE TABLE IF NOT EXISTS recovery_decision (
+    decision_id TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    operator TEXT NOT NULL,
+    archive_path TEXT NOT NULL,
+    archive_sha256 TEXT NOT NULL,
+    archive_summary TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('proposed','activated')),
+    epoch INTEGER,
+    document TEXT NOT NULL
+) STRICT;
+
+-- 材料缺失区间：只记录边界与佐证，绝不伪造 receipt 行。
+CREATE TABLE IF NOT EXISTS recovery_gap (
+    id INTEGER PRIMARY KEY,
+    decision_id TEXT NOT NULL,
+    gateway TEXT NOT NULL REFERENCES gateway(code),
+    first_sequence INTEGER NOT NULL CHECK(first_sequence>=1),
+    last_sequence INTEGER NOT NULL CHECK(last_sequence>=first_sequence),
+    reason TEXT NOT NULL CHECK(reason IN ('confirmed_lost','unverified_lineage','material_pending','boundary_skip')),
+    attestation TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    finding_id INTEGER,
+    state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open','closed')),
+    created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS recovery_gap_open ON recovery_gap(state,gateway);
+
+-- 存档无法核实、但现场核对证明网关确实运行过的策略代际锚点。
+CREATE TABLE IF NOT EXISTS recovery_anchor (
+    gateway TEXT PRIMARY KEY REFERENCES gateway(code),
+    decision_id TEXT NOT NULL,
+    field_generation INTEGER NOT NULL CHECK(field_generation>=1),
+    field_digest TEXT NOT NULL,
+    source_checkup TEXT NOT NULL,
+    evidence_path TEXT,
+    status TEXT NOT NULL DEFAULT 'unverified' CHECK(status IN ('unverified','narrowed','cleared')),
+    created_at INTEGER NOT NULL,
+    cleared_at INTEGER,
+    clearance TEXT
+) STRICT;
+
+-- 收录边界接续：真实 receipt 仍只代表实际收录；continued_head 是交接后允许续收的游标。
+CREATE TABLE IF NOT EXISTS recovery_boundary (
+    gateway TEXT PRIMARY KEY REFERENCES gateway(code),
+    decision_id TEXT NOT NULL,
+    archive_head INTEGER NOT NULL,
+    real_head INTEGER NOT NULL,
+    field_head INTEGER NOT NULL,
+    field_acknowledged INTEGER NOT NULL,
+    continued_head INTEGER NOT NULL,
+    missing_spans TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL
+) STRICT;

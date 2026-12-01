@@ -107,6 +107,8 @@ def check_segments(segments: list[dict]) -> None:
 
 
 def manifest(value):
+    from . import handover
+
     body = c.object_of(value, {
         "gateway": c.identifier,
         "release": c.identifier,
@@ -117,6 +119,7 @@ def manifest(value):
         "until": c.stamp,
         "segments": c.many(segment, 0, 100),
         "rules": c.many(rule, 0, MAX_RULES),
+        "fence": c.Optional(c.nullable(handover.fence_value), None),
     })
     c.span(body["from"], body["until"], maximum=TTL_MAX)
     if body["parent"] >= body["generation"] or body["created_at"] >= body["until"]:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hmac
 
-from .. import codec as c, policy, wire
+from .. import codec as c, handover, policy, wire
 from ..storage import Tx, unpack
 
 MAX_PENDING = 5000
@@ -70,6 +70,7 @@ def apply(tx: Tx, signed, key: bytes, *, refuse: bool = False) -> dict:
     body, fingerprint = manifest_packet(signed, key)
     if body["gateway"] != node["code"]:
         raise c.Rejected("wrong_gateway", "策略不属于该网关")
+    handover.enforce_manifest_fence(tx, node["code"], body)
     generation = body["generation"]
     old = tx.one("SELECT * FROM installed WHERE generation=?", (generation,))
     failed = tx.one("SELECT * FROM refusal WHERE generation=?", (generation,))
@@ -142,3 +143,51 @@ def synchronize(tx: Tx, signed, key: bytes) -> dict:
     tx.run("DELETE FROM outbox WHERE sequence<=?", (confirmed,))
     tx.run("UPDATE appliance SET acknowledged=? WHERE id=1", (confirmed,))
     return {"gateway": node["code"], "acknowledged": confirmed, "remaining": node["stream_head"] - confirmed}
+
+
+def accept_takeover(tx: Tx, signed, key: bytes) -> dict:
+    """Record the control-handover fence certificate signed by the controller key."""
+    node = verify_appliance(tx, key)
+    certificate = handover.read_certificate(signed, key)
+    if certificate["gateway"] != node["code"]:
+        raise c.Rejected("wrong_gateway", "交接证书不属于本地网关")
+    envelope_fingerprint = handover.fingerprint(signed)
+    existing = tx.one("SELECT * FROM takeover WHERE gateway=?", (node["code"],))
+    if existing is not None:
+        if existing["fingerprint"] == envelope_fingerprint:
+            return {
+                "gateway": node["code"], "epoch": existing["epoch"],
+                "decision_id": existing["decision_id"], "replayed": True,
+            }
+        if certificate["epoch"] <= existing["epoch"]:
+            raise c.Rejected("takeover_conflict", "已有更高或相同代际的交接围栏，拒绝旧交接证书")
+    tx.run(
+        "INSERT INTO takeover(gateway,epoch,certificate,fingerprint,decision_id,decision_digest,accepted_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (node["code"], certificate["epoch"], c.dump(signed), envelope_fingerprint,
+         certificate["decision_id"], certificate["decision_digest"], tx.now),
+    )
+    return {
+        "gateway": node["code"], "epoch": certificate["epoch"],
+        "decision_id": certificate["decision_id"], "replayed": False,
+        "fence": {"epoch": certificate["epoch"], "cert": envelope_fingerprint},
+    }
+
+
+def export_state(tx: Tx, key: bytes) -> dict:
+    """Export the authentic local boundary plus the installed manifest as recovery evidence."""
+    node = verify_appliance(tx, key)
+    installed = current(tx, node)
+    takeover_row = tx.one("SELECT epoch,fingerprint,decision_id FROM takeover WHERE gateway=?", (node["code"],))
+    return {
+        "campusguard": "installed-state",
+        "exported_at": tx.now,
+        "gateway": node["code"],
+        "generation": node["generation"],
+        "stream_head": node["stream_head"],
+        "acknowledged": node["acknowledged"],
+        "hold": bool(node["hold"]),
+        "installed_digest": installed["digest"] if installed else None,
+        "installed": unpack(installed["body"]) if installed else None,
+        "takeover": dict(takeover_row) if takeover_row is not None else None,
+    }

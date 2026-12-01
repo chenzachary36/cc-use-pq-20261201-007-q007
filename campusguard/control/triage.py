@@ -4,8 +4,20 @@ from .. import codec as c
 from ..storage import Tx, unpack
 from . import inventory, ledger
 
-LEVELS = {"unexpected_allow": "critical", "policy_drift": "high", "local_hold": "high", "unexpected_deny": "service"}
-SQL_ORDER = "CASE f.code WHEN 'unexpected_allow' THEN 0 WHEN 'policy_drift' THEN 1 WHEN 'local_hold' THEN 1 ELSE 2 END"
+LEVELS = {
+    "unexpected_allow": "critical",
+    "policy_drift": "high",
+    "local_hold": "high",
+    "evidence_interval_missing": "high",
+    "unverified_policy_config": "high",
+    "unexpected_deny": "service",
+}
+SQL_ORDER = (
+    "CASE f.code WHEN 'unexpected_allow' THEN 0 "
+    "WHEN 'policy_drift' THEN 1 WHEN 'local_hold' THEN 1 "
+    "WHEN 'evidence_interval_missing' THEN 1 WHEN 'unverified_policy_config' THEN 1 "
+    "ELSE 2 END"
+)
 
 
 def queue(tx: Tx, *, site: str | None, limit: int, after_rank: int, after_id: int) -> dict:

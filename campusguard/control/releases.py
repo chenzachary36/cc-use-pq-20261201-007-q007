@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hmac
 
-from .. import codec as c, policy, wire
+from .. import codec as c, handover, policy, wire
 from ..storage import Tx, unpack
 from . import inventory, ledger
 
@@ -116,6 +116,7 @@ def schedule(tx: Tx, name: str, targets: list[str] | None = None) -> dict:
             "gateway": code, "release": name, "generation": generation,
             "parent": gateway["active_plan"] or 0, "created_at": tx.now,
             "from": spec["from"], "until": spec["until"], **bundle,
+            "fence": handover.current_fence(tx, code),
         })
         digest = c.digest(manifest)
         tx.run(
@@ -161,7 +162,10 @@ def acknowledge(tx: Tx, gateway, message: dict) -> dict:
     if not hmac.compare_digest(row["digest"], message["digest"]):
         raise c.Rejected("manifest_mismatch", "确认的策略摘要与原下发不同")
     claimed = message["at"]
-    if claimed < row["planned_at"] or message["parent"] != (gateway["active_plan"] or 0):
+    anchor = tx.one("SELECT field_generation FROM recovery_anchor WHERE gateway=?", (code,))
+    anchored_parent = anchor["field_generation"] if anchor is not None else 0
+    expected_parent = gateway["active_plan"] or anchored_parent or 0
+    if claimed < row["planned_at"] or message["parent"] != expected_parent:
         raise c.Rejected("bad_ack_order", "确认时间或父代际与已确认历史冲突")
     if message["parent"] != row["parent"]:
         raise c.Rejected("bad_ack_order", "确认引用的父代际与下发记录不同")

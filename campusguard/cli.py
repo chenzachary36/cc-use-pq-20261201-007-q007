@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import checkup, codec as c, courier_cli, wire
+from . import checkup, codec as c, courier_cli, recovery, wire
 from .control import catalog, coverage, evidence, inventory, ledger, preview, releases, reports, review, snapshot, triage, watch
 from .gateway import delivery, inspection
 from .storage import Storage
@@ -57,6 +57,17 @@ KEY_DIR = flag("--keys", type=Path, required=True)
 SITE = flag("--site", type=identifier)
 OUTPUT = flag("--output", type=Path, required=True)
 
+ARCHIVE = flag("--archive", type=Path, required=True, help="较早的控制端存档路径")
+MATERIAL_DIR = flag("--material-dir", type=Path, required=True, help="仍可信的交接材料目录")
+SCAN_FILE = flag("--scan", type=Path, required=True, help="recovery-scan 写出的材料清单")
+DECISION = flag("--decision", type=Path, required=True, help="交接决定 JSON")
+DECISION_OPT = flag("--decision", type=Path, help="交接决定 JSON（可选，用于谱系比对）")
+ACTIVATED_OUTPUT = flag("--output", type=Path, required=True, help="激活后决定的写出路径")
+CERT_DIR = flag("--cert-dir", type=Path, required=True, help="交接围栏证书输出目录")
+EVIDENCE_DIR = flag("--evidence-dir", type=Path, help="保全材料的证据目录")
+EVIDENCE_DB = flag("--evidence-db", type=Path, required=True, help="恢复上线的旧控制端数据库")
+SCAN_OUTPUT = flag("--output", type=Path, help="材料清单 JSON 输出路径")
+
 
 def read(path: str):
     if path == "-":
@@ -70,6 +81,54 @@ def text_argument(value):
         return c.text(180)(value)
     except c.Rejected as error:
         raise argparse.ArgumentTypeError(str(error)) from None
+
+
+def reviewer_argument(value):
+    try:
+        return c.text(60)(value)
+    except c.Rejected as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
+REVIEWER_ARG = flag("--reviewer", type=reviewer_argument, required=True, help="交接经办人")
+RATIONALE_ARG = flag("--rationale", type=text_argument, required=True, help="交接决定说明")
+OPERATOR_ARG = flag("--operator", type=text_argument, default="控制权交接值班员", help="决定经办人")
+
+
+def recovery_scan_run(tx, args):
+    result = recovery.scan_directory(args.material_dir, args.keys)
+    if args.output is not None:
+        args.output.write_text(c.dump(result) + "\n", encoding="utf-8")
+    return result
+
+
+def recovery_decide_run(tx, args):
+    scan = read(args.scan) if args.scan is not None else None
+    return recovery.decide(
+        tx, archive_path=args.archive, scan=scan, output_path=args.output,
+        operator=args.operator, evidence_dir=args.evidence_dir,
+    )
+
+
+def recovery_activate_run(tx, args):
+    return recovery.activate(
+        tx, decision_path=args.decision, output_path=args.output, cert_dir=args.cert_dir,
+        keys_dir=args.keys, reviewer=args.reviewer, rationale=args.rationale,
+    )
+
+
+def recovery_narrow_run(tx, args):
+    return recovery.narrow(
+        tx, raw=read(args.input), decision_path=args.decision,
+        reviewer=args.reviewer, rationale=args.rationale,
+    )
+
+
+def recovery_clear_check_run(tx, args):
+    return recovery.clear_check(
+        tx, gateway=args.gateway, evidence_db=args.evidence_db,
+        reviewer=args.reviewer, rationale=args.rationale,
+    )
 
 
 def catalog_upload(tx, args):
@@ -217,6 +276,25 @@ CONTROL = {
                              "清理未得到答复且已过期的状态请求",
                              (flag("deadline", type=numeric(c.stamp)), LIMIT), True),
     "audit": Command(inspect_history, "按控制端操作流水增量复核", (AFTER, THROUGH, LIMIT, flag("--subject", type=identifier))),
+    "recovery-archive": Command(lambda t, a: recovery.archive_summary(a.archive),
+                                "核验较早存档并给出每网关策略链与收录边界", (ARCHIVE,), False),
+    "recovery-scan": Command(recovery_scan_run, "核验交接材料目录中的签名报文、序号边界与伪造材料",
+                            (MATERIAL_DIR, KEY_DIR, SCAN_OUTPUT), False),
+    "recovery-decide": Command(recovery_decide_run,
+                               "对照存档、新发现场核对与材料清单生成控制权交接决定",
+                               (ARCHIVE, SCAN_FILE, OUTPUT, OPERATOR_ARG, EVIDENCE_DIR), True),
+    "recovery-activate": Command(recovery_activate_run,
+                                 "激活交接围栏、签发网关证书并接续收录边界",
+                                 (DECISION, ACTIVATED_OUTPUT, CERT_DIR, KEY_DIR,
+                                  REVIEWER_ARG, RATIONALE_ARG), True),
+    "recovery-narrow": Command(recovery_narrow_run,
+                               "为存档无法核实策略的待核对网关创建锚定实际代际的安全收窄发布",
+                               (FILE, DECISION, REVIEWER_ARG, RATIONALE_ARG), True),
+    "recovery-lineage": Command(lambda t, a: recovery.lineage(t, decision_path=a.decision),
+                               "核对当前控制库谱系与交接围栏归属", (DECISION_OPT,), False),
+    "recovery-clear-check": Command(recovery_clear_check_run,
+                                   "用恢复上线的旧控制端证据结清待核对锚点（不合并其发布历史）",
+                                   (GATEWAY, EVIDENCE_DB, REVIEWER_ARG, RATIONALE_ARG), True),
 }
 GATEWAY_COMMANDS = {
     "enroll": Command(lambda t, a: delivery.enroll(t, a.code, wire.read_key(a.key)), "登记本地网关及通讯密钥", (CODE, KEY), True),
@@ -235,6 +313,10 @@ GATEWAY_COMMANDS = {
                              "在当前网关签出与请求关联的状态证明", (FILE, KEY), True),
     "outbox": Command(dump_batches, "导出尚未确认收录的报文", (KEY, LIMIT)),
     "confirm": Command(confirm, "核验收录凭证并清理本地已上传报文", (KEY, FILE), True),
+    "export-state": Command(lambda t, a: delivery.export_state(t, wire.read_key(a.key)),
+                           "导出本地代际、收录边界与已安装策略作为恢复证据", (KEY,)),
+    "takeover": Command(lambda t, a: delivery.accept_takeover(t, read(a.input), wire.read_key(a.key)),
+                        "核验并登记控制端交接围栏证书", (FILE, KEY), True),
 }
 
 
